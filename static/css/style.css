@@ -179,6 +179,37 @@ a {
   font-weight: 600;
 }
 
+.navbar-bell {
+  position: relative;
+  text-decoration: none;
+  font-size: 18px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  line-height: 1;
+}
+
+.navbar-bell:hover,
+.navbar-bell.active {
+  background: var(--color-bg);
+}
+
+.navbar-bell-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  background: var(--color-danger);
+  color: white;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+}
+
 /* ==========================================================================
    Cards
    ========================================================================== */

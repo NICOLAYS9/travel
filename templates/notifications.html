@@ -1,0 +1,37 @@
+{% extends "base.html" %} {% block title %}Notifications - TravelExpense Pro{%
+endblock %} {% block content %}
+<div class="page-header">
+  <h1>Notifications</h1>
+</div>
+
+<div class="card">
+  {% if notifications %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>When</th>
+        <th>Message</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for n in notifications %}
+      <tr>
+        <td class="text-muted" style="white-space: nowrap">{{ n.get('created_at', '-') }}</td>
+        <td>
+          {% set ntype = n.get('type', '') %}
+          <span
+            class="badge {% if ntype == 'report_approved' %}bg-success{% elif ntype == 'report_declined' %}bg-danger{% else %}bg-warning{% endif %}"
+            style="margin-right: 8px"
+            >{{ ntype.replace('_', ' ')|title }}</span
+          >
+          {{ n.get('message', '') }}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="text-muted">No notifications yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

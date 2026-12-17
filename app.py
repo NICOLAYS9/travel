@@ -116,6 +116,27 @@ def log_audit(db, actor_id, actor_username, action, target=None, details=None):
     except Exception as e:
         print("Audit log write failed:", e)
 
+# ------------------ IN-APP NOTIFICATIONS ------------------
+def create_notification(db, user_id, notif_type, message, report_id=None):
+    """
+    In-app notification (not email/push) - shown via the bell icon in the
+    navbar and the /notifications page. Failing silently here shouldn't
+    block the action that triggered it (e.g. submitting an expense).
+    """
+    if not user_id:
+        return
+    try:
+        db.notifications.insert_one({
+            'user_id': oid(user_id),
+            'type': notif_type,
+            'message': message,
+            'report_id': oid(report_id) if report_id else None,
+            'read': False,
+            'created_at': datetime.utcnow()
+        })
+    except Exception as e:
+        print("Notification write failed:", e)
+
 # ------------------ RECEIPT PHOTOS (GridFS) ------------------
 def save_receipt_image(db, file_storage):
     """
@@ -392,7 +413,7 @@ def _create_expense_and_report(db, user_oid, destination, purpose, date_from, da
     else:
         report_title = f"Travel to {destination}" if destination else "Expense Report"
 
-    db.reports.insert_one({
+    report_result = db.reports.insert_one({
         'user_id': user_oid,
         'title': report_title,
         'period_from': date_from,
@@ -408,6 +429,14 @@ def _create_expense_and_report(db, user_oid, destination, purpose, date_from, da
         'airline_name': airline_name,
         'created_at': datetime.utcnow()
     })
+
+    submitter = db.users.find_one({'_id': user_oid})
+    if submitter and submitter.get('manager_id'):
+        create_notification(
+            db, submitter['manager_id'], 'new_submission',
+            f"{submitter['username']} submitted a new expense report: {report_title}",
+            report_id=report_result.inserted_id
+        )
 
     expense_doc['_id'] = result.inserted_id
     return expense_doc, usd_amount
@@ -428,6 +457,7 @@ def init_db():
         db.users.create_index('username', unique=True)
         db.audit_log.create_index('created_at')
         db.flights.create_index('departure_scheduled')
+        db.notifications.create_index([('user_id', 1), ('created_at', -1)])
 
         if not db.users.find_one({'username': 'admin'}):
             db.users.insert_one({
@@ -448,6 +478,18 @@ def init_db():
             })
     except Exception as e:
         print("Error initializing DB:", e)
+
+@app.context_processor
+def inject_unread_notifications():
+    """Makes the unread notification count available to every template
+    (for the navbar bell badge) without each route computing it itself."""
+    if 'user_id' not in session:
+        return {}
+    db = get_db()
+    if db is None:
+        return {'unread_notifications_count': 0}
+    count = db.notifications.count_documents({'user_id': oid(session['user_id']), 'read': False})
+    return {'unread_notifications_count': count}
 
 # ------------------ ROUTES ------------------
 
@@ -1032,6 +1074,9 @@ def approve_report(report_id):
 
         db.reports.update_one({'_id': oid(report_id)}, {'$set': {'status': 'approved'}})
         log_audit(db, session['user_id'], session['username'], 'approve_report', target=report_id)
+        create_notification(db, report['user_id'], 'report_approved',
+                            f"Your report \"{report.get('title', 'Expense Report')}\" was approved.",
+                            report_id=report_id)
         flash('Report approved successfully!', 'success')
     except Exception as e:
         print("Approve report error:", e)
@@ -1064,6 +1109,9 @@ def decline_report():
         )
         log_audit(db, session['user_id'], session['username'], 'decline_report',
                   target=report_id, details={'comment': comment})
+        create_notification(db, report['user_id'], 'report_declined',
+                            f"Your report \"{report.get('title', 'Expense Report')}\" was declined: {comment}",
+                            report_id=report_id)
         flash(f'Report declined. Reason: {comment}', 'info')
     except Exception as e:
         print("Decline report error:", e)
@@ -1202,6 +1250,23 @@ def audit_log_page():
     entries = [serialize(e) for e in
                db.audit_log.find({'actor_id': manager_oid}).sort('created_at', -1).limit(200)]
     return render_template('audit_log.html', entries=entries)
+
+# ---------- Notifications ----------
+@app.route('/notifications')
+def notifications_page():
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+    db = get_db()
+    if db is None:
+        flash('Database connection error!', 'error')
+        return redirect(url_for('home'))
+
+    user_oid = oid(session['user_id'])
+    notifications = [serialize(n) for n in
+                      db.notifications.find({'user_id': user_oid}).sort('created_at', -1).limit(100)]
+    db.notifications.update_many({'user_id': user_oid, 'read': False}, {'$set': {'read': True}})
+    return render_template('notifications.html', notifications=notifications)
 
 # ==================================================================
 # JSON API (token-auth) — used by the Flutter mobile app.
@@ -1495,6 +1560,9 @@ def api_approve_report(report_id):
 
     db.reports.update_one({'_id': oid(report_id)}, {'$set': {'status': 'approved'}})
     log_audit(db, g.user_id, g.username, 'approve_report', target=report_id)
+    create_notification(db, report['user_id'], 'report_approved',
+                        f"Your report \"{report.get('title', 'Expense Report')}\" was approved.",
+                        report_id=report_id)
     return jsonify({'message': 'Report approved successfully'})
 
 @app.route('/api/reports/<report_id>/decline', methods=['POST'])
@@ -1516,6 +1584,9 @@ def api_decline_report(report_id):
         {'$set': {'status': 'declined', 'manager_comment': comment}}
     )
     log_audit(db, g.user_id, g.username, 'decline_report', target=report_id, details={'comment': comment})
+    create_notification(db, report['user_id'], 'report_declined',
+                        f"Your report \"{report.get('title', 'Expense Report')}\" was declined: {comment}",
+                        report_id=report_id)
     return jsonify({'message': f'Report declined. Reason: {comment}'})
 
 @app.route('/api/employees', methods=['GET'])
@@ -1541,6 +1612,30 @@ def api_audit_log():
     entries = [to_json_safe(e) for e in
                db.audit_log.find({'actor_id': manager_oid}).sort('created_at', -1).limit(200)]
     return jsonify(entries)
+
+@app.route('/api/notifications', methods=['GET'])
+@token_required
+def api_notifications():
+    db = get_db()
+    if db is None:
+        return jsonify({'error': 'Database connection error'}), 503
+
+    user_oid = oid(g.user_id)
+    notifications = [to_json_safe(n) for n in
+                      db.notifications.find({'user_id': user_oid}).sort('created_at', -1).limit(100)]
+    unread_count = db.notifications.count_documents({'user_id': user_oid, 'read': False})
+    return jsonify({'notifications': notifications, 'unread_count': unread_count})
+
+@app.route('/api/notifications/read_all', methods=['POST'])
+@token_required
+def api_notifications_read_all():
+    db = get_db()
+    if db is None:
+        return jsonify({'error': 'Database connection error'}), 503
+
+    user_oid = oid(g.user_id)
+    db.notifications.update_many({'user_id': user_oid, 'read': False}, {'$set': {'read': True}})
+    return jsonify({'message': 'Notifications marked as read'})
 
 @app.route('/api/employees', methods=['POST'])
 @manager_required

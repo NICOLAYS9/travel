@@ -73,6 +73,16 @@
           >
         </div>
         <div class="navbar-user">
+          <a
+            href="{{ url_for('notifications_page') }}"
+            class="navbar-bell {% if request.endpoint == 'notifications_page' %}active{% endif %}"
+            title="Notifications"
+          >
+            🔔
+            {% if unread_notifications_count %}
+            <span class="navbar-bell-badge">{{ unread_notifications_count }}</span>
+            {% endif %}
+          </a>
           <span class="navbar-username"
             ><strong>{{ session.get('username', '') }}</strong> ({{
             session.get('role', '')|title }})</span
